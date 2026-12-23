@@ -7,6 +7,7 @@ case "$platform" in
   macos-arm64|macos-x64)
     export MACOSX_DEPLOYMENT_TARGET=12.0
     jobs=$(sysctl -n hw.ncpu)
+    if [[ $platform = macos-x64 ]]; then args+=(--disable-x86asm); fi
     args+=(--enable-zlib)
     ;;
   linux-x64)
