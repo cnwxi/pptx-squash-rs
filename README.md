@@ -15,7 +15,9 @@
 | macOS Intel | macos-x64 | 打开 `PPTX Squash.app` |
 | Linux x64 | linux-x64 | 解开 tar.gz 后运行 `./pptx-squash-gui` |
 
-将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。处理在后台进行。请勿单独移动可执行文件。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面、OpenGL 和中文字体，建议安装 Noto Sans CJK。文件选择器使用 XDG Desktop Portal。
+将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。处理在后台进行。请勿单独移动可执行文件。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面和 OpenGL。文件选择器使用 XDG Desktop Portal。
+
+GUI 内置 Noto Sans CJK SC Regular 2.004 的精简版，约 1.5 MiB，包含界面文字和 GB 2312 常用汉字，无需安装中文字体。遇到子集之外的文件名字符时，会尝试使用系统字体补充。命令行程序不包含字体。
 
 ## 从源码运行
 
@@ -55,6 +57,8 @@ cargo clippy --locked --all-targets --features gui -- -D warnings
 ## 许可证
 
 项目使用 [MIT](LICENSE)。[PPt Squash](https://github.com/leeds-beckett-digital-learning/pptsquash) 使用 Apache-2.0，本项目仅参考其公开 README 中的功能描述和许可证信息，代码与测试独立编写，未复制其代码或素材。
+
+字体子集 Squash Sans SC 使用 [SIL OFL 1.1](licenses/font/OFL.txt)，[版权和修改说明](licenses/font/NOTICE.txt) 随包分发。若需重新生成，可下载 [Noto Sans CJK SC 原字体](https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf)，使用 `uv run --with fonttools==4.65.0 python scripts/subset-font.py NotoSansCJKsc-Regular.otf`。常规编译直接使用仓库中的字体子集。
 
 发布包中的 FFmpeg 是独立进程，按 LGPL 2.1 或更新版本分发。可从[固定预发布页](https://github.com/cnwxi/pptx-squash-rs/releases/tag/ffmpeg-8.1.4-r1)取得对应源码、构建脚本和校验值。可使用同名兼容程序替换。FFmpeg 版权归 FFmpeg 开发者所有，详见 [FFmpeg 许可声明](licenses/ffmpeg/LICENSE.md)。
 

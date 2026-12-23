@@ -9,6 +9,27 @@ const MUTED: Color32 = Color32::from_rgb(83, 101, 117);
 const TEAL: Color32 = Color32::from_rgb(0, 114, 105);
 const PALE: Color32 = Color32::from_rgb(234, 247, 244);
 
+fn gui_fonts(fallback: Option<Vec<u8>>) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let family = fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap();
+    let embedded =
+        egui::FontData::from_static(include_bytes!("../assets/SquashSansSC-Regular.otf"));
+    fonts
+        .font_data
+        .insert("Squash Sans SC".into(), embedded.into());
+    family.insert(0, "Squash Sans SC".into());
+    if let Some(data) = fallback {
+        fonts
+            .font_data
+            .insert("System CJK".into(), egui::FontData::from_owned(data).into());
+        family.push("System CJK".into());
+    }
+    fonts
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -21,26 +42,7 @@ fn main() -> eframe::Result {
         "PPTX Squash",
         options,
         Box::new(|cc| {
-            let mut fonts = egui::FontDefinitions::default();
-            for path in [
-                "/System/Library/Fonts/STHeiti Medium.ttc",
-                "C:/Windows/Fonts/msyh.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-            ] {
-                if let Ok(data) = std::fs::read(path) {
-                    fonts
-                        .font_data
-                        .insert("CJK".into(), egui::FontData::from_owned(data).into());
-                    fonts
-                        .families
-                        .get_mut(&egui::FontFamily::Proportional)
-                        .unwrap()
-                        .insert(1, "CJK".into());
-                    break;
-                }
-            }
-            cc.egui_ctx.set_fonts(fonts);
+            cc.egui_ctx.set_fonts(gui_fonts(None));
             cc.egui_ctx.set_visuals(egui::Visuals::light());
             let mut app = App::default();
             if let Some(path) = std::env::args_os().nth(1) {
@@ -53,6 +55,7 @@ fn main() -> eframe::Result {
 
 #[derive(Default)]
 struct App {
+    fallback_checked: bool,
     input: Option<PathBuf>,
     output: Option<PathBuf>,
     worker: Option<mpsc::Receiver<Result<Report, String>>>,
@@ -206,6 +209,27 @@ impl eframe::App for App {
         if !busy && let Some(path) = ctx.input(|i| i.raw.dropped_files.first()?.path.clone()) {
             self.select(path);
         }
+        // Only load a large system font for paths outside the embedded subset.
+        if !self.fallback_checked
+            && self.input.iter().chain(&self.output).any(|path| {
+                ctx.fonts(|fonts| {
+                    !fonts.has_glyphs(&FontId::proportional(14.), &path.to_string_lossy())
+                })
+            })
+        {
+            self.fallback_checked = true;
+            for path in [
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "C:/Windows/Fonts/msyh.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            ] {
+                if let Ok(data) = std::fs::read(path) {
+                    ctx.set_fonts(gui_fonts(Some(data)));
+                    break;
+                }
+            }
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(26))
             .show(ctx, |ui| {
@@ -309,6 +333,20 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_labels_render_without_system_fonts() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(gui_fonts(None));
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts(|fonts| {
+                assert!(fonts.has_glyphs(
+                    &FontId::proportional(16.),
+                    "演示文稿瘦身 · 视频首帧 → 中文文件名.pptx"
+                ));
+            });
+        });
+    }
 
     #[test]
     fn picking_a_file_updates_the_output_and_clears_old_errors() {
