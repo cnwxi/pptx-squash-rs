@@ -1,5 +1,8 @@
 use super::{Read, Result};
-use std::{path::Path, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[cfg(target_os = "macos")]
 fn native(input: &Path, output: &Path) -> Result<bool> {
@@ -29,16 +32,29 @@ pub fn extract(mut video: impl Read, name: &str) -> Result<Vec<u8>> {
     let input = dir.path().join(format!("video.{ext}"));
     let output = dir.path().join("poster.jpg");
     std::io::copy(&mut video, &mut std::fs::File::create(&input)?)?;
+    // Official packages ship a standalone LGPL executable next to both binaries.
+    let bundled =
+        std::env::current_exe()?.with_file_name(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    if bundled.is_file() {
+        ffmpeg(bundled, &input, &output)?;
+        return Ok(std::fs::read(output)?);
+    }
     #[cfg(target_os = "macos")]
     if native(&input, &output)? {
         return Ok(std::fs::read(output)?);
     }
-    ffmpeg(&input, &output)?;
+    ffmpeg("ffmpeg".into(), &input, &output)?;
     Ok(std::fs::read(output)?)
 }
 
-fn ffmpeg(input: &Path, output: &Path) -> Result<()> {
-    let status = Command::new("ffmpeg")
+fn ffmpeg(program: PathBuf, input: &Path, output: &Path) -> Result<()> {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let status = command
         .args([
             "-nostdin",
             "-loglevel",

@@ -1,0 +1,61 @@
+name: Build desktop packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  FFMPEG_TAG: ffmpeg-8.1.4-r1
+  MACOSX_DEPLOYMENT_TARGET: '12.0'
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x64, os: windows-2022, ext: '.exe', archive: zip }
+          - { platform: linux-x64, os: ubuntu-22.04, ext: '', archive: tar.gz }
+          - { platform: macos-arm64, os: macos-15, ext: '', archive: zip }
+          - { platform: macos-x64, os: macos-15-intel, ext: '', archive: zip }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev pkg-config
+      - name: Download pinned standalone FFmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="ffmpeg-8.1.4-${{ matrix.platform }}${{ matrix.ext }}"
+          mkdir -p target/release
+          gh release download "$FFMPEG_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir target
+          python scripts/install-ffmpeg.py "$asset"
+          target/release/ffmpeg${{ matrix.ext }} -version
+          echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+      - name: Build CLI and egui
+        run: cargo build --locked --release --features gui
+      - name: Run tests
+        run: cargo test --locked --features gui
+      - name: Package and check first-frame extraction without PATH
+        run: python scripts/package.py "${{ matrix.platform }}"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pptx-squash-${{ matrix.platform }}
+          path: target/release/pptx-squash-${{ matrix.platform }}.${{ matrix.archive }}
+          compression-level: 0
+          if-no-files-found: error
