@@ -65,6 +65,35 @@ jobs:
           echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
       - name: Build CLI and egui
         run: cargo build --locked --release --features gui
+      - name: Verify CPU-only Windows window startup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tree = cargo tree --locked --features gui --edges normal --prefix none
+          if ($LASTEXITCODE -ne 0 -or $tree -match '^(wgpu|glutin|egui_glow) v') {
+            throw "Unexpected GPU rendering dependency on Windows"
+          }
+          $app = Start-Process -FilePath .\target\release\pptx-squash-gui.exe -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw "Window closed during initialization" }
+              if ($app.MainWindowTitle -eq 'PPTX Squash ${{ needs.version.outputs.number }}' -and $app.Responding) {
+                Start-Sleep -Seconds 1
+                $app.Refresh()
+                if (!$app.HasExited -and $app.Responding) { break }
+              }
+            }
+            if ($i -eq 60) { throw "No responsive desktop window" }
+            Write-Host "Responsive software-rendered window: $($app.MainWindowTitle)"
+          } finally {
+            if (!$app.HasExited) {
+              $null = $app.CloseMainWindow()
+              if (!$app.WaitForExit(5000)) { $app.Kill() }
+            }
+          }
       - name: Run tests
         run: cargo test --locked --features gui
       - name: Package and check first-frame extraction without PATH

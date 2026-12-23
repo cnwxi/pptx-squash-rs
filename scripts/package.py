@@ -53,6 +53,8 @@ def notices(out):
                 print("  See licenses/gui/egui.txt", file=index)
             elif name in ("profiling", "dispatch"):
                 print(f"  See licenses/gui/{name}.txt", file=index)
+            elif name in ("accesskit", "constify"):
+                print("  Apache-2.0, see licenses/rust/LICENSE-APACHE", file=index)
             elif name == "clipboard-win":
                 print("  See the Boost Software License in error-code's LICENSE", file=index)
             else:

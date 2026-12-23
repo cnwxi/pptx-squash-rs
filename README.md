@@ -15,13 +15,13 @@
 | macOS Intel | macos-x64 | 打开 `PPTX Squash.app` |
 | Linux x64 | linux-x64 | 解开 tar.gz 后运行 `./pptx-squash-gui` |
 
-将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。若要保留原图或字体，请取消勾选相应选项。处理在后台进行。请勿单独移动可执行文件。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面和 OpenGL。文件选择器使用 XDG Desktop Portal。
+将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。若要保留原图或字体，请取消勾选相应选项。处理在后台进行。请勿单独移动可执行文件。Windows 版使用 CPU 绘制界面，通过系统 GDI 显示，支持没有 GPU 或现代 OpenGL 驱动的交互式云桌面和远程桌面。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面和 OpenGL。文件选择器使用 XDG Desktop Portal。
 
 GUI 内置 Noto Sans CJK SC Regular 2.004 的精简版，约 1.5 MiB，包含界面文字和 GB 2312 常用汉字，无需安装中文字体。遇到子集之外的文件名字符时，会尝试使用系统字体补充。命令行程序不包含字体。
 
 ## 从源码运行
 
-使用稳定版 Rust。macOS 编译还需要 Xcode 命令行工具。以下命令分别启动图形界面和命令行工具。
+使用 Rust 1.92 或更新的稳定版。macOS 编译还需要 Xcode 命令行工具。以下命令分别启动图形界面和命令行工具。
 
 ```sh
 cargo run --locked --release --features gui --bin pptx-squash-gui

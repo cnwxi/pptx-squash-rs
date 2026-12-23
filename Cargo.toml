@@ -2,14 +2,14 @@
 name = "pptx-squash"
 version = "26.12.23"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "MIT"
 description = "Shrink PowerPoint presentations by optimizing images and removing embedded media and fonts"
 
 default-run = "pptx-squash"
 
 [features]
-gui = ["dep:eframe", "dep:rfd"]
+gui = ["dep:eframe", "dep:rfd", "dep:egui", "dep:egui_software_backend"]
 
 [[bin]]
 name = "pptx-squash-gui"
@@ -18,12 +18,18 @@ required-features = ["gui"]
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp"] }
-eframe = { version = "0.31.1", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 rfd = { version = "0.15.4", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 roxmltree = "0.21"
 tempfile = "3"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.31.1", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+egui = { version = "0.34", optional = true }
+egui_software_backend = { version = "0.0.3", optional = true }
 
 [profile.release]
 opt-level = "z"

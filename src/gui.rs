@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Stroke, StrokeKind, vec2};
+#[cfg(not(windows))]
+use eframe::egui;
+use egui::{Align2, Color32, FontId, Rect, RichText, Stroke, StrokeKind, vec2};
 use pptx_squash::Report;
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 
@@ -30,27 +32,55 @@ fn gui_fonts(fallback: Option<Vec<u8>>) -> egui::FontDefinitions {
     fonts
 }
 
+const TITLE: &str = concat!("PPTX Squash ", env!("CARGO_PKG_VERSION"));
+
+fn viewport() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([538., 458.])
+        .with_min_inner_size([480., 458.])
+        .with_drag_and_drop(true)
+}
+
+fn create_app(ctx: &egui::Context) -> App {
+    ctx.set_fonts(gui_fonts(None));
+    ctx.set_visuals(egui::Visuals::light());
+    let mut app = App::default();
+    if let Some(path) = std::env::args_os().nth(1) {
+        app.select(path.into());
+    }
+    app
+}
+
+#[cfg(not(windows))]
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([538., 458.])
-            .with_min_inner_size([480., 458.])
-            .with_drag_and_drop(true),
-        ..Default::default()
-    };
     eframe::run_native(
-        concat!("PPTX Squash ", env!("CARGO_PKG_VERSION")),
-        options,
-        Box::new(|cc| {
-            cc.egui_ctx.set_fonts(gui_fonts(None));
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
-            let mut app = App::default();
-            if let Some(path) = std::env::args_os().nth(1) {
-                app.select(path.into());
-            }
-            Ok(Box::new(app))
-        }),
+        TITLE,
+        eframe::NativeOptions {
+            viewport: viewport(),
+            ..Default::default()
+        },
+        Box::new(|cc| Ok(Box::new(create_app(&cc.egui_ctx)))),
     )
+}
+
+// Windows cloud desktops may expose neither a graphics adapter nor modern OpenGL.
+// Draw directly into a software surface with GDI presentation on every Windows host.
+#[cfg(windows)]
+fn main() {
+    let config =
+        egui_software_backend::SoftwareBackendAppConfiguration::new().viewport_builder(viewport());
+    if let Err(error) =
+        egui_software_backend::run_app_with_software_backend(config, |ctx| create_app(&ctx))
+    {
+        rfd::MessageDialog::new()
+            .set_title(TITLE)
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(format!(
+                "无法启动窗口。请确认已登录交互式 Windows 桌面。\n{error:?}"
+            ))
+            .show();
+    }
 }
 
 #[derive(Default)]
@@ -192,8 +222,35 @@ impl App {
     }
 }
 
+#[cfg(not(windows))]
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.prepare(ctx);
+        panel().show(ctx, |ui| self.content(ui));
+    }
+}
+
+#[cfg(windows)]
+impl egui_software_backend::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut egui_software_backend::SoftwareBackend) {
+        self.prepare(ui.ctx());
+        panel().show_inside(ui, |ui| self.content(ui));
+    }
+}
+
+fn panel() -> egui::CentralPanel {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(26))
+}
+
+fn supports_text(ctx: &egui::Context, text: &str) -> bool {
+    #[cfg(not(windows))]
+    return ctx.fonts(|fonts| fonts.has_glyphs(&FontId::proportional(14.), text));
+    #[cfg(windows)]
+    return ctx.fonts_mut(|fonts| fonts.has_glyphs(&FontId::proportional(14.), text));
+}
+
+impl App {
+    fn prepare(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.worker {
             match rx.try_recv() {
                 Ok(value) => self.result = Some(value),
@@ -214,11 +271,11 @@ impl eframe::App for App {
         }
         // Only load a large system font for paths outside the embedded subset.
         if !self.fallback_checked
-            && self.input.iter().chain(&self.output).any(|path| {
-                ctx.fonts(|fonts| {
-                    !fonts.has_glyphs(&FontId::proportional(14.), &path.to_string_lossy())
-                })
-            })
+            && self
+                .input
+                .iter()
+                .chain(&self.output)
+                .any(|path| !supports_text(ctx, &path.to_string_lossy()))
         {
             self.fallback_checked = true;
             for path in [
@@ -233,130 +290,124 @@ impl eframe::App for App {
                 }
             }
         }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(26))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.;
-                ui.label(RichText::new("演示文稿瘦身").size(24.).color(INK));
-                ui.label(
-                    RichText::new("移除内嵌音视频，保留封面。没有封面时自动提取视频首帧。")
-                        .size(14.)
-                        .color(MUTED),
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
+        let busy = self.worker.is_some();
+        ui.spacing_mut().item_spacing.y = 8.;
+        ui.label(RichText::new("演示文稿瘦身").size(24.).color(INK));
+        ui.label(
+            RichText::new("移除内嵌音视频，保留封面。没有封面时自动提取视频首帧。")
+                .size(14.)
+                .color(MUTED),
+        );
+        ui.add_space(4.);
+        ui.add_enabled_ui(!busy, |ui| {
+            self.picker(ui);
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.options.compress_images,
+                    RichText::new("压缩图片").size(15.).color(INK),
+                )
+                .on_hover_text("最长边 1600 像素，JPEG 质量 70。保留透明背景。");
+                ui.add_space(16.);
+                ui.checkbox(
+                    &mut self.options.remove_fonts,
+                    RichText::new("删除内嵌字体").size(15.).color(INK),
                 );
-                ui.add_space(4.);
-                ui.add_enabled_ui(!busy, |ui| {
-                    self.picker(ui);
-                    ui.add_space(4.);
-                    ui.horizontal(|ui| {
-                        ui.checkbox(
-                            &mut self.options.compress_images,
-                            RichText::new("压缩图片").size(15.).color(INK),
-                        )
-                        .on_hover_text("最长边 1600 像素，JPEG 质量 70。保留透明背景。");
-                        ui.add_space(16.);
-                        ui.checkbox(
-                            &mut self.options.remove_fonts,
-                            RichText::new("删除内嵌字体").size(15.).color(INK),
-                        );
-                    });
-                    ui.label(
-                        RichText::new(if self.options.remove_fonts {
-                            "其他电脑缺少原字体时，文字排版可能改变。"
-                        } else {
-                            "保留内嵌字体，减少跨设备的排版变化。"
-                        })
-                        .color(MUTED)
-                        .size(13.),
-                    );
-                    ui.add_space(2.);
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(32.);
-                        ui.label(RichText::new("输出").size(14.).color(MUTED));
-                        let label = self
-                            .output
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or("默认保存到原文件夹".into());
-                        let width = ui.available_width() - 80.;
-                        ui.allocate_ui_with_layout(
-                            vec2(width, 32.),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(RichText::new(&label).color(INK)).truncate(),
-                                )
-                                .on_hover_text(label);
-                            },
-                        );
-                        if let Some(out) = &self.output
-                            && ui
-                                .add_sized([68., 32.], egui::Button::new("更改…").corner_radius(7))
-                                .clicked()
-                            && let Some(path) = rfd::FileDialog::new()
-                                .add_filter("PowerPoint", &["pptx"])
-                                .set_directory(
-                                    out.parent().unwrap_or_else(|| std::path::Path::new(".")),
-                                )
-                                .set_file_name(out.file_name().unwrap().to_string_lossy())
-                                .save_file()
-                        {
-                            self.output = Some(path.with_extension("pptx"));
-                            self.result = None;
-                        }
-                    });
-                });
-                let exists = self.output.as_ref().is_some_and(|p| p.exists());
-                let (status, color) = match &self.result {
-                    Some(Ok(r)) => (
-                        format!(
-                            "{} → {}   ·   移除媒体 {} 个，压缩图片 {} 张，删除字体 {} 个",
-                            size(r.input_bytes),
-                            size(r.output_bytes),
-                            r.removed_parts,
-                            r.compressed_images,
-                            r.removed_fonts
-                        ),
-                        TEAL,
-                    ),
-                    Some(Err(e)) => (e.clone(), Color32::DARK_RED),
-                    None if busy => ("正在处理，请勿关闭窗口…".into(), MUTED),
-                    None if exists => {
-                        ("输出文件已存在，请更改保存路径。".into(), Color32::DARK_RED)
-                    }
-                    None => ("保留原文件。导出的副本无法恢复已移除的媒体。".into(), MUTED),
-                };
-                ui.add(egui::Label::new(RichText::new(&status).size(14.).color(color)).truncate())
-                    .on_hover_text(status);
-                ui.add_space(5.);
-                let done = matches!(self.result, Some(Ok(_)));
-                let text = if busy {
-                    "处理中…"
-                } else if done {
-                    "选择下一个文件"
-                } else {
-                    "开始瘦身"
-                };
-                ui.add_enabled_ui(!busy && (done || (self.input.is_some() && !exists)), |ui| {
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 46.],
-                            egui::Button::new(RichText::new(text).color(Color32::WHITE).size(16.))
-                                .fill(TEAL)
-                                .corner_radius(10),
-                        )
-                        .clicked()
-                    {
-                        if done {
-                            *self = Self {
-                                options: self.options,
-                                ..Default::default()
-                            };
-                        } else {
-                            self.start(ctx.clone());
-                        }
-                    }
-                });
             });
+            ui.label(
+                RichText::new(if self.options.remove_fonts {
+                    "其他电脑缺少原字体时，文字排版可能改变。"
+                } else {
+                    "保留内嵌字体，减少跨设备的排版变化。"
+                })
+                .color(MUTED)
+                .size(13.),
+            );
+            ui.add_space(2.);
+            ui.horizontal(|ui| {
+                ui.set_min_height(32.);
+                ui.label(RichText::new("输出").size(14.).color(MUTED));
+                let label = self
+                    .output
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or("默认保存到原文件夹".into());
+                let width = ui.available_width() - 80.;
+                ui.allocate_ui_with_layout(
+                    vec2(width, 32.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(&label).color(INK)).truncate())
+                            .on_hover_text(label);
+                    },
+                );
+                if let Some(out) = &self.output
+                    && ui
+                        .add_sized([68., 32.], egui::Button::new("更改…").corner_radius(7))
+                        .clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("PowerPoint", &["pptx"])
+                        .set_directory(out.parent().unwrap_or_else(|| std::path::Path::new(".")))
+                        .set_file_name(out.file_name().unwrap().to_string_lossy())
+                        .save_file()
+                {
+                    self.output = Some(path.with_extension("pptx"));
+                    self.result = None;
+                }
+            });
+        });
+        let exists = self.output.as_ref().is_some_and(|p| p.exists());
+        let (status, color) = match &self.result {
+            Some(Ok(r)) => (
+                format!(
+                    "{} → {}   ·   移除媒体 {} 个，压缩图片 {} 张，删除字体 {} 个",
+                    size(r.input_bytes),
+                    size(r.output_bytes),
+                    r.removed_parts,
+                    r.compressed_images,
+                    r.removed_fonts
+                ),
+                TEAL,
+            ),
+            Some(Err(e)) => (e.clone(), Color32::DARK_RED),
+            None if busy => ("正在处理，请勿关闭窗口…".into(), MUTED),
+            None if exists => ("输出文件已存在，请更改保存路径。".into(), Color32::DARK_RED),
+            None => ("保留原文件。导出的副本无法恢复已移除的媒体。".into(), MUTED),
+        };
+        ui.add(egui::Label::new(RichText::new(&status).size(14.).color(color)).truncate())
+            .on_hover_text(status);
+        ui.add_space(5.);
+        let done = matches!(self.result, Some(Ok(_)));
+        let text = if busy {
+            "处理中…"
+        } else if done {
+            "选择下一个文件"
+        } else {
+            "开始瘦身"
+        };
+        ui.add_enabled_ui(!busy && (done || (self.input.is_some() && !exists)), |ui| {
+            if ui
+                .add_sized(
+                    [ui.available_width(), 46.],
+                    egui::Button::new(RichText::new(text).color(Color32::WHITE).size(16.))
+                        .fill(TEAL)
+                        .corner_radius(10),
+                )
+                .clicked()
+            {
+                if done {
+                    *self = Self {
+                        options: self.options,
+                        ..Default::default()
+                    };
+                } else {
+                    self.start(ui.ctx().clone());
+                }
+            }
+        });
     }
 }
 
@@ -368,14 +419,43 @@ mod tests {
     fn chinese_labels_render_without_system_fonts() {
         let ctx = egui::Context::default();
         ctx.set_fonts(gui_fonts(None));
+        let sample = "演示文稿瘦身 · 视频首帧 → 中文文件名.pptx";
+        #[cfg(not(windows))]
         let _ = ctx.run(Default::default(), |ctx| {
-            ctx.fonts(|fonts| {
-                assert!(fonts.has_glyphs(
-                    &FontId::proportional(16.),
-                    "演示文稿瘦身 · 视频首帧 → 中文文件名.pptx"
-                ));
-            });
+            assert!(supports_text(ctx, sample))
         });
+        #[cfg(windows)]
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            assert!(supports_text(ui.ctx(), sample))
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paint_window_without_gpu() {
+        use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+        let ctx = egui::Context::default();
+        ctx.set_fonts(gui_fonts(None));
+        ctx.set_visuals(egui::Visuals::light());
+        let mut app = App::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(538., 458.))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            app.prepare(ui.ctx());
+            panel().show_inside(ui, |ui| app.content(ui));
+        });
+        let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let mut pixels = vec![[0u8; 4]; 538 * 458];
+        let mut buf = BufferMutRef::new(&mut pixels, 538, 458);
+        EguiSoftwareRender::new(ColorFieldOrder::Bgra).render(
+            &mut buf,
+            &meshes,
+            &output.textures_delta,
+            output.pixels_per_point,
+        );
+        assert!(pixels.iter().any(|p| p[1] > 90 && p[2] < 50));
     }
 
     #[test]
