@@ -1,0 +1,59 @@
+name: Prepare FFmpeg prerelease
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  ffmpeg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-22.04 }
+          - { platform: windows-x64, os: ubuntu-22.04 }
+          - { platform: macos-arm64, os: macos-15 }
+          - { platform: macos-x64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm zlib1g-dev
+          if [[ "${{ matrix.platform }}" = windows-x64 ]]; then
+            sudo apt-get install -y gcc-mingw-w64-x86-64
+          fi
+      - name: Build standalone LGPL FFmpeg
+        run: scripts/build-ffmpeg.sh "${{ matrix.platform }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.platform }}
+          path: target/tools/ffmpeg-8.1.4-${{ matrix.platform }}*
+          if-no-files-found: error
+      - if: matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: target/tools/ffmpeg-8.1.4.tar.xz
+  publish:
+    needs: ffmpeg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish once, never replace a pinned version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp scripts/build-ffmpeg.sh licenses/ffmpeg/COPYING.LGPLv2.1 assets/
+          (cd assets && sha256sum ffmpeg-* > SHA256SUMS)
+          cat assets/SHA256SUMS
+          gh release create ffmpeg-8.1.4-r1 assets/* --target "$GITHUB_SHA" --prerelease \
+            --title "FFmpeg 8.1.4 · poster extraction (r1)" \
+            --notes "Standalone FFmpeg from https://ffmpeg.org/ under LGPL 2.1 or later. Unmodified source, build script, license and checksums attached. Only a subset of video formats is enabled."
