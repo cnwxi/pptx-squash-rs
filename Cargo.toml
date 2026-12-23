@@ -1,10 +1,10 @@
 [package]
 name = "pptx-squash"
-version = "0.1.0"
+version = "26.12.23"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "Remove embedded audio and video from PowerPoint presentations"
+description = "Shrink PowerPoint presentations by optimizing images and removing embedded media and fonts"
 
 default-run = "pptx-squash"
 

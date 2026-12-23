@@ -39,7 +39,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "PPTX Squash",
+        concat!("PPTX Squash ", env!("CARGO_PKG_VERSION")),
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_fonts(gui_fonts(None));

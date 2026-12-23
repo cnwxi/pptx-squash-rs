@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 
 permissions:
@@ -14,7 +13,24 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '12.0'
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      number: ${{ steps.manifest.outputs.number }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: manifest
+        name: Read package.version from Cargo.toml
+        shell: python
+        run: |
+          import os, tomllib
+          with open("Cargo.toml", "rb") as manifest:
+              version = tomllib.load(manifest)["package"]["version"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+              print("number=" + version, file=outputs)
+
   desktop:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +71,48 @@ jobs:
         run: python scripts/package.py "${{ matrix.platform }}"
       - uses: actions/upload-artifact@v6
         with:
-          name: pptx-squash-${{ matrix.platform }}
-          path: target/release/pptx-squash-${{ matrix.platform }}.${{ matrix.archive }}
+          name: pptx-squash-${{ needs.version.outputs.number }}-${{ matrix.platform }}
+          path: target/release/pptx-squash-${{ needs.version.outputs.number }}-${{ matrix.platform }}.${{ matrix.archive }}
           compression-level: 0
           if-no-files-found: error
+
+  release:
+    needs: [version, desktop]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.version.outputs.number }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: pptx-squash-${{ needs.version.outputs.number }}-*
+          merge-multiple: true
+          path: packages
+      - name: Publish new versions once
+        working-directory: packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Keeping the published files."
+            exit 0
+          fi
+          for package in windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz; do
+            test -s "pptx-squash-$VERSION-$package"
+          done
+          sha256sum pptx-squash-* > SHA256SUMS
+          gh release create "$tag" pptx-squash-* SHA256SUMS \
+            --target "$GITHUB_SHA" --latest --title "PPTX Squash $VERSION" \
+            --notes "下载对应平台的压缩包并完整解压。内含中文图形界面、命令行工具和 FFmpeg。默认移除内嵌音视频、压缩图片、删除内嵌字体。请保留原稿，删除字体可能影响其他设备上的排版。
+
+          macOS 应用未经 Apple 公证。Linux 需要图形桌面和 OpenGL。
+
+          [使用说明](https://github.com/$GH_REPO/blob/$tag/README.md) · [FFmpeg 源码与许可证](https://github.com/$GH_REPO/releases/tag/$FFMPEG_TAG)"

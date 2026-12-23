@@ -14,7 +14,10 @@ WINDOWS = PLATFORM.startswith("windows")
 MAC = PLATFORM.startswith("macos")
 EXT = ".exe" if WINDOWS else ""
 RELEASE = Path("target/release")
-NAME = "pptx-squash-" + PLATFORM
+VERSION = json.loads(subprocess.check_output([
+    "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"
+]))["packages"][0]["version"]
+NAME = f"pptx-squash-{VERSION}-{PLATFORM}"
 
 
 def notices(out):
@@ -57,6 +60,10 @@ def notices(out):
 
 
 def smoke_test(folder):
+    cli = folder / ("pptx-squash" + EXT)
+    actual = subprocess.check_output([cli, "--version"], text=True).strip()
+    if actual != "pptx-squash " + VERSION:
+        raise RuntimeError(f"Version mismatch: {actual} != {VERSION}")
     # Exercise the installed CLI with no system ffmpeg on PATH.
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "input.pptx"
@@ -87,7 +94,7 @@ def package(root):
         folder.mkdir(parents=True)
         info = dict(CFBundleName="PPTX Squash", CFBundleExecutable="pptx-squash-gui",
                     CFBundleIdentifier="io.github.cnwxi.pptx-squash", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="0.1.0", CFBundleVersion="1",
+                    CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                     NSHighResolutionCapable=True, LSMinimumSystemVersion="12.0")
         (folder.parent / "Info.plist").write_bytes(plistlib.dumps(info))
     for program in ("pptx-squash", "pptx-squash-gui", "ffmpeg"):
