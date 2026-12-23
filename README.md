@@ -1,6 +1,6 @@
 # pptx-squash
 
-一个用 Rust 编写的 PowerPoint 瘦身工具。它从 `.pptx` 移除内嵌音视频及相关播放设置，保留已有的封面图、版面和普通动画。生成的文件无法恢复已移除的媒体，请保留原稿。
+一个用 Rust 编写的 PowerPoint 瘦身工具。它从 `.pptx` 移除内嵌音视频及相关播放设置，默认同时压缩图片、移除内嵌字体。生成的文件无法恢复已移除的媒体，请保留原稿。
 
 ## 图形界面
 
@@ -15,7 +15,7 @@
 | macOS Intel | macos-x64 | 打开 `PPTX Squash.app` |
 | Linux x64 | linux-x64 | 解开 tar.gz 后运行 `./pptx-squash-gui` |
 
-将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。处理在后台进行。请勿单独移动可执行文件。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面和 OpenGL。文件选择器使用 XDG Desktop Portal。
+将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。若要保留原图或字体，请取消勾选相应选项。处理在后台进行。请勿单独移动可执行文件。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面和 OpenGL。文件选择器使用 XDG Desktop Portal。
 
 GUI 内置 Noto Sans CJK SC Regular 2.004 的精简版，约 1.5 MiB，包含界面文字和 GB 2312 常用汉字，无需安装中文字体。遇到子集之外的文件名字符时，会尝试使用系统字体补充。命令行程序不包含字体。
 
@@ -28,16 +28,19 @@ cargo run --locked --release --features gui --bin pptx-squash-gui
 cargo build --locked --release
 ./target/release/pptx-squash input.pptx
 ./target/release/pptx-squash input.pptx output.pptx
+./target/release/pptx-squash --keep-images --keep-fonts input.pptx
 ```
 
 程序优先调用同目录下的 `ffmpeg` 或 `ffmpeg.exe`。从源码运行且没有随附 FFmpeg 时，macOS 尝试使用 AVFoundation，其他平台或系统解码失败时从 PATH 查找 FFmpeg。
 
-省略输出路径会生成 `input.squashed.pptx`。程序会报告删除的媒体文件数和处理前后的字节数，并且不会覆盖任何已有文件。
+省略输出路径会生成 `input.squashed.pptx`。程序会报告移除的音视频和字体文件数、压缩的图片数以及处理前后的字节数，并且不会覆盖任何已有文件。
 
-Rust 库也提供 `pptx_squash::squash(input, output)`，返回同样的统计数据。
+Rust 库提供 `pptx_squash::squash(input, output)` 和 `squash_with_options(input, output, options)`，返回同样的统计数据。
 
 ## 处理范围
 
+- **压缩图片**。处理 `ppt/media/` 里由图片关系引用的 JPEG、PNG 和 BMP。最长边限制为 1600 像素，不放大小图。JPEG 质量为 70，不透明 PNG 和 BMP 比较 JPEG 与 PNG 的大小，透明图保留透明度。仅当新数据比原 ZIP 条目更小时才替换。跳过动画、矢量图、极小图片、超限图片和解码失败的图片。图片压缩有损，精细图表或打印稿建议使用 `--keep-images`。
+- **删除内嵌字体**。移除文稿的嵌入字体列表、嵌入设置和字体关系，删除没有其他关系引用的字体文件。保留文字及字体名称。其他设备缺少原字体时可能发生替换、换行或版面变化。使用 `--keep-fonts` 可保留原字体。
 - 识别 Open XML 中的内嵌音视频关系，清理受影响的媒体关系、播放动作和媒体播放时间节点。
 - 保留现有封面图和外部媒体链接。内嵌视频没有封面图或图片引用丢失时，自动提取首帧并以 JPEG 图片放回原位，沿用原有位置和尺寸。同一视频只取帧一次。取帧失败时停止处理，不写入输出文件。仍被其他关系引用的共享媒体文件会保留。
 - 未修改的 ZIP 条目直接复制压缩数据。没有可移除内容时，输出是原文件的逐字节副本。

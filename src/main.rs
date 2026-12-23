@@ -1,10 +1,13 @@
-use std::ffi::OsString;
+use pptx_squash::Options;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const HELP: &str = "Remove embedded audio and video from a .pptx, using the first video frame when a poster is missing.
+const HELP: &str = "Remove embedded audio/video and fonts, and compress pictures in a .pptx.
 
-Usage: pptx-squash <INPUT.pptx> [OUTPUT.pptx]
+Usage: pptx-squash [--keep-images] [--keep-fonts] <INPUT.pptx> [OUTPUT.pptx]
+
+  --keep-images  Preserve original pictures instead of resizing and recompressing
+  --keep-fonts   Keep embedded fonts to avoid font substitution on other computers
 
 The default output is INPUT.squashed.pptx. Existing files are never overwritten.
 Removed media cannot be recovered from the output. Keep the original.";
@@ -21,7 +24,24 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            let args = args.strip_prefix(&[OsString::from("--")]).unwrap_or(&args);
+            let mut args = args.as_slice();
+            let mut options = Options::default();
+            while let Some((arg, rest)) = args.split_first() {
+                if arg == "--keep-images" {
+                    options.compress_images = false;
+                } else if arg == "--keep-fonts" {
+                    options.remove_fonts = false;
+                } else if arg == "--" {
+                    args = rest;
+                    break;
+                } else if arg.as_encoded_bytes().starts_with(b"-") {
+                    eprintln!("{HELP}");
+                    return ExitCode::from(2);
+                } else {
+                    break;
+                }
+                args = rest;
+            }
             let (input, output) = match args {
                 [input] if !input.is_empty() => {
                     let input = Path::new(input);
@@ -35,12 +55,14 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match pptx_squash::squash(input, &output) {
+            match pptx_squash::squash_with_options(input, &output, options) {
                 Ok(report) => {
                     println!(
-                        "{}\n{} media part(s) removed, {} → {} bytes",
+                        "{}\n{} media part(s) removed, {} image(s) compressed, {} font file(s) removed, {} → {} bytes",
                         output.display(),
                         report.removed_parts,
+                        report.compressed_images,
+                        report.removed_fonts,
                         report.input_bytes,
                         report.output_bytes,
                     );

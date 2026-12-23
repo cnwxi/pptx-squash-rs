@@ -33,8 +33,8 @@ fn gui_fonts(fallback: Option<Vec<u8>>) -> egui::FontDefinitions {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([538., 396.])
-            .with_min_inner_size([480., 396.])
+            .with_inner_size([538., 458.])
+            .with_min_inner_size([480., 458.])
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -55,6 +55,7 @@ fn main() -> eframe::Result {
 
 #[derive(Default)]
 struct App {
+    options: pptx_squash::Options,
     fallback_checked: bool,
     input: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -94,8 +95,10 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.worker = Some(rx);
         self.result = None;
+        let options = self.options;
         std::thread::spawn(move || {
-            let result = pptx_squash::squash(input, output).map_err(|e| e.to_string());
+            let result =
+                pptx_squash::squash_with_options(input, output, options).map_err(|e| e.to_string());
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -243,6 +246,28 @@ impl eframe::App for App {
                 ui.add_space(4.);
                 ui.add_enabled_ui(!busy, |ui| {
                     self.picker(ui);
+                    ui.add_space(4.);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut self.options.compress_images,
+                            RichText::new("压缩图片").size(15.).color(INK),
+                        )
+                        .on_hover_text("最长边 1600 像素，JPEG 质量 70。保留透明背景。");
+                        ui.add_space(16.);
+                        ui.checkbox(
+                            &mut self.options.remove_fonts,
+                            RichText::new("删除内嵌字体").size(15.).color(INK),
+                        );
+                    });
+                    ui.label(
+                        RichText::new(if self.options.remove_fonts {
+                            "其他电脑缺少原字体时，文字排版可能改变。"
+                        } else {
+                            "保留内嵌字体，减少跨设备的排版变化。"
+                        })
+                        .color(MUTED)
+                        .size(13.),
+                    );
                     ui.add_space(2.);
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.);
@@ -284,10 +309,12 @@ impl eframe::App for App {
                 let (status, color) = match &self.result {
                     Some(Ok(r)) => (
                         format!(
-                            "已完成   {} → {}   ·   移除 {} 个媒体文件",
+                            "{} → {}   ·   移除媒体 {} 个，压缩图片 {} 张，删除字体 {} 个",
                             size(r.input_bytes),
                             size(r.output_bytes),
-                            r.removed_parts
+                            r.removed_parts,
+                            r.compressed_images,
+                            r.removed_fonts
                         ),
                         TEAL,
                     ),
@@ -320,7 +347,10 @@ impl eframe::App for App {
                         .clicked()
                     {
                         if done {
-                            *self = Self::default();
+                            *self = Self {
+                                options: self.options,
+                                ..Default::default()
+                            };
                         } else {
                             self.start(ctx.clone());
                         }

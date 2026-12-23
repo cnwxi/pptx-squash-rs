@@ -25,6 +25,15 @@ struct Fixture {
 
 impl Fixture {
     fn new(parts: &[(&str, &[u8])], extra_types: &str, extra_root_rels: &str) -> Self {
+        Self::with_presentation(parts, extra_types, extra_root_rels, b"<presentation/>")
+    }
+
+    fn with_presentation(
+        parts: &[(&str, &[u8])],
+        extra_types: &str,
+        extra_root_rels: &str,
+        presentation: &[u8],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("input.pptx");
         let output = dir.path().join("output.pptx");
@@ -47,7 +56,7 @@ impl Fixture {
         for &(name, bytes) in [
             (MANIFEST, manifest.as_bytes()),
             ("_rels/.rels", rels.as_bytes()),
-            ("ppt/presentation.xml", b"<presentation/>" as &[u8]),
+            ("ppt/presentation.xml", presentation),
         ]
         .iter()
         .chain(parts)
@@ -404,4 +413,117 @@ fn undecodable_video_without_poster_fails_without_output() {
             .contains("v.mp4")
     );
     assert!(!fixture.output.exists());
+}
+
+#[test]
+fn font_removal_preserves_text_styles_and_unrelated_relationships() {
+    let pres = format!(
+        r#"<p:presentation xmlns:p="{P}" xmlns:r="{R}" embedTrueTypeFonts="1" saveSubsetFonts="1">
+        <p:embeddedFontLst><p:embeddedFont><p:font typeface="Sample"/><p:regular r:id="f1"/><p:bold r:id="f2"/></p:embeddedFont></p:embeddedFontLst>
+        <p:defaultTextStyle><p:latin typeface="Sample"/></p:defaultTextStyle></p:presentation>"#
+    );
+    let rels = relationships(&format!(
+        r#"<Relationship Id="f1" Type="{R}/font" Target="fonts/1.fntdata"/>
+        <Relationship Id="f2" Type="{R}/font" Target="fonts/2.fntdata"/>
+        <Relationship Id="slide" Type="{R}/slide" Target="slides/slide1.xml"/>"#
+    ));
+    let rel_path = "ppt/_rels/presentation.xml.rels";
+    let fixture = Fixture::with_presentation(
+        &[
+            (rel_path, rels.as_bytes()),
+            (SLIDE, b"<slide/>"),
+            ("ppt/fonts/1.fntdata", b"regular"),
+            ("ppt/fonts/2.fntdata", b"bold"),
+            ("ppt/fonts/3.fntdata", b"orphan"),
+        ],
+        r#"<Default Extension="fntdata" ContentType="application/x-fontdata"/><Override PartName="/ppt/fonts/1.fntdata" ContentType="application/x-fontdata"/>"#,
+        "",
+        pres.as_bytes(),
+    );
+    let report = fixture.run();
+    assert_eq!(report.removed_fonts, 3);
+    assert_eq!(report.removed_parts, 0);
+    assert!(!names(&fixture.output).iter().any(|p| p.contains("fonts/")));
+    let main = read_text(&fixture.output, "ppt/presentation.xml");
+    assert!(!main.contains("embeddedFont"));
+    assert!(!main.contains("embedTrueTypeFonts"));
+    assert!(!main.contains("saveSubsetFonts"));
+    assert!(main.contains(r#"typeface="Sample""#));
+    assert!(!read_text(&fixture.output, MANIFEST).contains("fntdata"));
+    assert!(read_text(&fixture.output, rel_path).contains("slide1.xml"));
+    assert!(!read_text(&fixture.output, rel_path).contains("fonts/"));
+    let keep = fixture.dir.path().join("keep.pptx");
+    let output = Command::new(env!("CARGO_BIN_EXE_pptx-squash"))
+        .arg("--keep-fonts")
+        .arg(&fixture.input)
+        .arg(&keep)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(fs::read(keep).unwrap(), fs::read(fixture.input).unwrap());
+}
+
+fn raster(transparent: bool) -> Vec<u8> {
+    let mut seed = 23u32;
+    let bitmap = image::RgbaImage::from_fn(3200, 64, |_, _| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let [r, g, b, _] = seed.to_be_bytes();
+        image::Rgba([r, g, b, if transparent { 128 } else { 255 }])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    bitmap.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn opaque_png_becomes_jpeg_across_slides_and_alpha_stays_png() {
+    let photo = raster(false);
+    let alpha = raster(true);
+    let rels = relationships(&format!(
+        r#"<Relationship Id="photo" Type="{R}/image" Target="../media/photo.png"/>
+       <Relationship Id="alpha" Type="{R}/image" Target="../media/alpha.png"/>
+       <Relationship Id="web" Type="{R}/image" TargetMode="External" Target="https://example.invalid/external.png"/>"#
+    ));
+    let rel2 = "ppt/slides/_rels/slide2.xml.rels";
+    let fixture = Fixture::new(
+        &[
+            (SLIDE, b"<slide/>"),
+            (SLIDE_RELS, rels.as_bytes()),
+            ("ppt/slides/slide2.xml", b"<slide/>"),
+            (rel2, rels.as_bytes()),
+            ("ppt/media/photo.png", &photo),
+            ("ppt/media/alpha.png", &alpha),
+        ],
+        r#"<Override PartName="/ppt/media/photo.png" ContentType="image/png"/>"#,
+        "",
+    );
+    let report = fixture.run();
+    assert_eq!(report.compressed_images, 2);
+    assert!(report.output_bytes < report.input_bytes / 2);
+    for rel in [SLIDE_RELS, rel2] {
+        let xml = read_text(&fixture.output, rel);
+        assert!(xml.contains(r#"Target="/ppt/media/squashed1.jpg""#));
+        assert!(xml.contains("external.png"));
+    }
+    let manifest = read_text(&fixture.output, MANIFEST);
+    assert!(manifest.contains("image/jpeg"));
+    assert!(!manifest.contains("photo.png"));
+    let rgb = read_part(&fixture.output, "ppt/media/squashed1.jpg");
+    assert_eq!(image::guess_format(&rgb).unwrap(), image::ImageFormat::Jpeg);
+    let photo = image::load_from_memory(&rgb).unwrap();
+    assert_eq!((photo.width(), photo.height()), (1600, 32));
+    let alpha = image::load_from_memory(&read_part(&fixture.output, "ppt/media/alpha.png"))
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(alpha.dimensions(), (1600, 32));
+    assert_eq!(alpha.get_pixel(0, 0)[3], 128);
+    let keep = fixture.dir.path().join("original.pptx");
+    let output = Command::new(env!("CARGO_BIN_EXE_pptx-squash"))
+        .arg("--keep-images")
+        .arg(&fixture.input)
+        .arg(&keep)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(fs::read(keep).unwrap(), fs::read(&fixture.input).unwrap());
 }

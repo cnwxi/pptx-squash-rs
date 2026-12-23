@@ -1,6 +1,7 @@
-//! Remove embedded audio and video from an Open XML PowerPoint package.
+//! Reduce PowerPoint file size by removing media and fonts and optimizing pictures.
 
 mod frame;
+mod pictures;
 use roxmltree::{Document, Node, NodeId};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -36,13 +37,39 @@ const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
     pub removed_parts: usize,
+    pub removed_fonts: usize,
+    pub compressed_images: usize,
     pub input_bytes: u64,
     pub output_bytes: u64,
+}
+
+/// Optional, irreversible optimizations applied in addition to media removal.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub compress_images: bool,
+    pub remove_fonts: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            compress_images: true,
+            remove_fonts: true,
+        }
+    }
 }
 
 /// Write a new presentation. Existing output files are never replaced.
 /// The output becomes visible at its final path only once writing succeeds.
 pub fn squash(input: impl AsRef<Path>, output: impl AsRef<Path>) -> Result<Report> {
+    squash_with_options(input, output, Options::default())
+}
+
+pub fn squash_with_options(
+    input: impl AsRef<Path>,
+    output: impl AsRef<Path>,
+    options: Options,
+) -> Result<Report> {
     let output = output.as_ref();
     if output.symlink_metadata().is_ok() {
         return Err("output already exists".into());
@@ -51,14 +78,14 @@ pub fn squash(input: impl AsRef<Path>, output: impl AsRef<Path>) -> Result<Repor
     let input_bytes = source.metadata()?.len();
     let mut archive = ZipArchive::new(BufReader::new(source))?;
     let files = index_parts(&mut archive)?;
-    let plan = plan(&mut archive, &files)?;
+    let mut plan = plan(&mut archive, &files, options)?;
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
 
-    if plan.remove.is_empty() && plan.rewrite.is_empty() {
+    if plan.remove.is_empty() && plan.rewrite.is_empty() && plan.compressed.is_empty() {
         let mut source = archive.into_inner();
         source.seek(SeekFrom::Start(0))?;
         std::io::copy(&mut source, temporary.as_file_mut())?;
@@ -71,9 +98,23 @@ pub fn squash(input: impl AsRef<Path>, output: impl AsRef<Path>) -> Result<Repor
             if plan.remove.contains(&key) {
                 continue;
             }
-            if let Some(xml) = plan.rewrite.get(&key) {
+            if let Some((new_name, range)) = plan.compressed.get(&key) {
+                writer.start_file(
+                    new_name.as_deref().unwrap_or(&name),
+                    SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Deflated)
+                        .compression_level(Some(9)),
+                )?;
+                let data = plan.image_store.as_mut().ok_or("missing image data")?;
+                data.seek(SeekFrom::Start(range.start))?;
+                let length = range.end - range.start;
+                if std::io::copy(&mut data.take(length), &mut writer)? != length {
+                    return Err("truncated temporary image data".into());
+                }
+            } else if let Some(xml) = plan.rewrite.get(&key) {
                 let options = SimpleFileOptions::default()
                     .compression_method(CompressionMethod::Deflated)
+                    .compression_level(Some(9))
                     .last_modified_time(part.last_modified().unwrap_or_default());
                 writer.start_file(name, options)?;
                 writer.write_all(xml)?;
@@ -95,6 +136,8 @@ pub fn squash(input: impl AsRef<Path>, output: impl AsRef<Path>) -> Result<Repor
 
     Ok(Report {
         removed_parts: plan.removed_media,
+        removed_fonts: plan.removed_fonts,
+        compressed_images: plan.compressed.len(),
         input_bytes,
         output_bytes,
     })
@@ -127,6 +170,9 @@ struct Plan {
     remove: HashSet<String>,
     rewrite: HashMap<String, Vec<u8>>,
     removed_media: usize,
+    removed_fonts: usize,
+    compressed: HashMap<String, (Option<String>, Range<u64>)>,
+    image_store: Option<File>,
     posters: HashMap<String, (String, Vec<u8>)>,
 }
 
@@ -135,6 +181,7 @@ struct Relationships {
     owner: Option<String>,
     xml: Xml,
     drops: Vec<Range<usize>>,
+    image_links: Vec<(Range<usize>, String)>,
     drop_ids: HashSet<String>,
     kept_media_ids: HashSet<String>,
     images: HashSet<String>,
@@ -145,6 +192,7 @@ struct Relationships {
 fn plan<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     files: &HashMap<String, usize>,
+    options: Options,
 ) -> Result<Plan> {
     let manifest_key = CONTENT_TYPES.to_ascii_lowercase();
     let manifest = read_xml(
@@ -169,9 +217,24 @@ fn plan<R: Read + Seek>(
         .filter(|name| mime(name).is_some_and(is_av))
         .cloned()
         .collect();
+    let mut fonts: HashSet<_> = files
+        .keys()
+        .filter(|name| {
+            options.remove_fonts
+                && name.starts_with("ppt/fonts/")
+                && (matches!(
+                    name.rsplit('.').next(),
+                    Some("fntdata" | "odttf" | "ttf" | "otf" | "eot")
+                ) || mime(name)
+                    .is_some_and(|m| m.starts_with("font/") || m == "application/x-fontdata"))
+        })
+        .cloned()
+        .collect();
+    let mut presentation = None;
+    let mut image_targets = HashSet::new();
+    let mut protected = HashSet::new();
     let mut kept_targets = HashSet::new();
     let mut relationships = Vec::new();
-    let mut has_pptx = false;
     let mut signed = false;
 
     for (name, index) in files {
@@ -189,6 +252,7 @@ fn plan<R: Read + Seek>(
         require_tag(root, REL_NS, "Relationships", name)?;
         let mut ids = HashSet::new();
         let mut drops = Vec::new();
+        let mut image_links = Vec::new();
         let mut drop_ids = HashSet::new();
         let mut images = HashSet::new();
         let mut videos = HashMap::new();
@@ -220,10 +284,22 @@ fn plan<R: Read + Seek>(
             signed |= kind.starts_with(
                 "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/",
             );
-            if owner.is_none() && has_office_type(kind, "officeDocument") {
-                has_pptx |= files.contains_key(&target) && mime(&target) == Some(PPTX_MIME);
+            if owner.is_none()
+                && has_office_type(kind, "officeDocument")
+                && files.contains_key(&target)
+                && mime(&target) == Some(PPTX_MIME)
+            {
+                presentation = Some(target.clone());
             }
-            if av {
+            if options.remove_fonts
+                && has_office_type(kind, "font")
+                && owner.as_deref().is_some_and(|p| mime(p) == Some(PPTX_MIME))
+            {
+                drops.push(node.range());
+                if files.contains_key(&target) {
+                    fonts.insert(target);
+                }
+            } else if av {
                 if has_office_type(kind, "video")
                     || (!has_office_type(kind, "audio")
                         && (mime(&target)
@@ -253,16 +329,27 @@ fn plan<R: Read + Seek>(
             } else {
                 if has_office_type(kind, "image") && files.contains_key(&target) {
                     images.insert(id.to_owned());
+                    if options.compress_images && target.starts_with("ppt/media/") {
+                        let attr = node.attribute_node("Target").unwrap();
+                        if attr.value().contains('#') {
+                            protected.insert(target.clone());
+                        }
+                        image_links.push((attr.range_value(), target.clone()));
+                        image_targets.insert(target.clone());
+                    }
+                } else {
+                    protected.insert(target.clone());
                 }
                 kept_targets.insert(target);
             }
         }
-        if !drops.is_empty() {
+        if !drops.is_empty() || !image_links.is_empty() {
             relationships.push(Relationships {
                 part: name.clone(),
                 owner,
                 xml,
                 drops,
+                image_links,
                 drop_ids,
                 kept_media_ids,
                 images,
@@ -271,19 +358,25 @@ fn plan<R: Read + Seek>(
             });
         }
     }
-    if !has_pptx {
+    if presentation.is_none() {
         return Err("input is not a standard .pptx presentation".into());
     }
     let mut result = Plan::default();
     media.retain(|name| !kept_targets.contains(name));
-    if signed && (!media.is_empty() || !relationships.is_empty()) {
+    fonts.retain(|name| !kept_targets.contains(name));
+    if signed
+        && (!media.is_empty()
+            || !fonts.is_empty()
+            || relationships.iter().any(|r| !r.drops.is_empty()))
+    {
         return Err(
             "the presentation is digitally signed; editing would invalidate its signature".into(),
         );
     }
 
     result.removed_media = media.len();
-    for name in media {
+    result.removed_fonts = fonts.len();
+    for name in media.into_iter().chain(fonts) {
         let (dir, file) = name
             .rsplit_once('/')
             .map_or(("", name.as_str()), |(d, f)| (d, f));
@@ -303,13 +396,104 @@ fn plan<R: Read + Seek>(
         .filter_map(|name| overrides.get(name).map(Node::range))
         .collect();
     let mut manifest_edits = deletions(overrides_to_remove);
+    // Remove unused PowerPoint font defaults without disturbing other document parts.
+    if options.remove_fonts && result.removed_fonts > 0 {
+        for node in doc
+            .root_element()
+            .children()
+            .filter(|n| n.has_tag_name((CT_NS, "Default")))
+        {
+            let extension = node.attribute("Extension").unwrap().to_ascii_lowercase();
+            if matches!(
+                extension.as_str(),
+                "fntdata" | "odttf" | "ttf" | "otf" | "eot"
+            ) && !files.keys().any(|name| {
+                !result.remove.contains(name)
+                    && name
+                        .rsplit_once('.')
+                        .is_some_and(|(_, ext)| ext == extension)
+            }) {
+                manifest_edits.push((node.range(), String::new()));
+            }
+        }
+    }
+    let mut image_number = 0;
+    for name in image_targets {
+        if protected.contains(&name) || result.remove.contains(&name) {
+            continue;
+        }
+        let Some(format) = image::ImageFormat::from_path(&name).ok() else {
+            continue;
+        };
+        if !matches!(
+            format,
+            image::ImageFormat::Jpeg | image::ImageFormat::Png | image::ImageFormat::Bmp
+        ) {
+            continue;
+        }
+        let part = archive.by_index(files[&name])?;
+        let stored = part.compressed_size();
+        if stored < 1024 || part.size() > pictures::MAX_FILE {
+            continue;
+        }
+        let mut input = Vec::new();
+        part.take(pictures::MAX_FILE + 1).read_to_end(&mut input)?;
+        if input.len() as u64 > pictures::MAX_FILE {
+            continue;
+        }
+        let Some(pic) = pictures::optimize(&input, format) else {
+            continue;
+        };
+        if pic.data.len() as u64 + 256 >= stored {
+            continue;
+        }
+        let rename = if pic.format != format {
+            let path = loop {
+                image_number += 1;
+                let path = format!("ppt/media/squashed{image_number}.{}", pic.extension());
+                if !files.contains_key(&path) && !overrides.contains_key(&path) {
+                    break path;
+                }
+            };
+            if let Some(old) = overrides.get(&name) {
+                manifest_edits.push((old.range(), String::new()));
+            }
+            let content = pic.format.to_mime_type();
+            if mime(&path) != Some(content) {
+                let end = manifest.text[..doc.root_element().range().end]
+                    .rfind("</")
+                    .ok_or("invalid manifest")?;
+                manifest_edits.push((
+                    end..end,
+                    format!(
+                        r#"<Override xmlns="{CT_NS}" PartName="/{path}" ContentType="{content}"/>"#
+                    ),
+                ));
+            }
+            Some(path)
+        } else {
+            None
+        };
+        // One seekable store bounds both memory and open file count for large decks.
+        let store = match &mut result.image_store {
+            Some(store) => store,
+            None => result.image_store.insert(tempfile::tempfile()?),
+        };
+        let start = store.stream_position()?;
+        store.write_all(&pic.data)?;
+        result
+            .compressed
+            .insert(name, (rename, start..start + pic.data.len() as u64));
+    }
     let mut number = 0;
     for mut rel in relationships {
         if result.remove.contains(&rel.part) {
             continue;
         }
         let mut additions = String::new();
-        if let Some(owner) = &rel.owner {
+        if !rel.drop_ids.is_empty()
+            && let Some(owner) = &rel.owner
+        {
             let xml = read_xml(archive, files[owner])?;
             let mut next_id = 0;
             let mut make_image = |video: &str, ns: &str| -> Result<String> {
@@ -319,6 +503,11 @@ fn plan<R: Read + Seek>(
                         .ok_or_else(|| format!("missing embedded video {video}"))?;
                     let jpeg = frame::extract(archive.by_index(index)?, video)
                         .map_err(|e| format!("{video}: {e}"))?;
+                    let jpeg = if options.compress_images {
+                        pictures::optimize(&jpeg, image::ImageFormat::Jpeg).map_or(jpeg, |p| p.data)
+                    } else {
+                        jpeg
+                    };
                     let path = loop {
                         number += 1;
                         let path = format!("ppt/media/poster{number}.jpg");
@@ -359,8 +548,47 @@ fn plan<R: Read + Seek>(
             }
         }
         let mut edits = deletions(rel.drops);
-        edits[0].1 = additions;
-        result.rewrite.insert(rel.part, rel.xml.edited(edits));
+        if !additions.is_empty() {
+            edits[0].1 = additions;
+        }
+        for (range, name) in rel.image_links {
+            if let Some((Some(new_name), _)) = result.compressed.get(&name) {
+                edits.push((range, format!("/{new_name}")));
+            }
+        }
+        if !edits.is_empty() {
+            result.rewrite.insert(rel.part, rel.xml.edited(edits));
+        }
+    }
+    if options.remove_fonts
+        && let Some(owner) = presentation
+    {
+        let xml = if let Some(bytes) = result.rewrite.get(&owner) {
+            Xml::decode(bytes.clone())?
+        } else {
+            read_xml(archive, files[&owner])?
+        };
+        let presentation_doc = xml.parse()?;
+        let root = presentation_doc.root_element();
+        let mut edits = Vec::new();
+        if is_p(root, "presentation") {
+            for list in root.children().filter(|&n| is_p(n, "embeddedFontLst")) {
+                edits.push((list.range(), String::new()));
+            }
+            for key in ["embedTrueTypeFonts", "saveSubsetFonts"] {
+                if let Some(attr) = root.attribute_node(key) {
+                    edits.push((attr.range(), String::new()));
+                }
+            }
+        }
+        if !edits.is_empty() {
+            result.rewrite.insert(owner, xml.edited(edits));
+        }
+    }
+    if signed && (!result.compressed.is_empty() || !result.rewrite.is_empty()) {
+        return Err(
+            "the presentation is digitally signed; editing would invalidate its signature".into(),
+        );
     }
     if !manifest_edits.is_empty() {
         result
