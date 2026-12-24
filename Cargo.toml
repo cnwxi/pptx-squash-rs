@@ -1,6 +1,6 @@
 [package]
 name = "pptx-squash"
-version = "26.12.23"
+version = "26.12.24"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"

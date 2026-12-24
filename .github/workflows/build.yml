@@ -38,7 +38,6 @@ jobs:
           - { platform: windows-x64, os: windows-2022, ext: '.exe', archive: zip }
           - { platform: linux-x64, os: ubuntu-22.04, ext: '', archive: tar.gz }
           - { platform: macos-arm64, os: macos-15, ext: '', archive: zip }
-          - { platform: macos-x64, os: macos-15-intel, ext: '', archive: zip }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -134,7 +133,7 @@ jobs:
             echo "Release $tag already exists. Keeping the published files."
             exit 0
           fi
-          for package in windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz; do
+          for package in windows-x64.zip macos-arm64.zip linux-x64.tar.gz; do
             test -s "pptx-squash-$VERSION-$package"
           done
           sha256sum pptx-squash-* > SHA256SUMS

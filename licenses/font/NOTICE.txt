@@ -1,9 +1,0 @@
-Noto Sans CJK SC Regular 2.004
-© 2014-2021 Adobe (http://www.adobe.com/).
-Source: https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTF/SimplifiedChinese
-License: SIL Open Font License 1.1 (OFL.txt)
-
-Squash Sans SC Regular is a subset made for the PPTX Squash interface.
-It is distributed under the same SIL Open Font License 1.1.
-Changes include reduced glyph coverage, removed hints and layout features,
-and updated font names. See scripts/subset-font.py in the source repository.

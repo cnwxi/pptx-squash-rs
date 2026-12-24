@@ -12,7 +12,6 @@
 | --- | --- | --- |
 | Windows x64 | windows-x64 | 打开 `pptx-squash-gui.exe` |
 | macOS Apple Silicon | macos-arm64 | 打开 `PPTX Squash.app` |
-| macOS Intel | macos-x64 | 打开 `PPTX Squash.app` |
 | Linux x64 | linux-x64 | 解开 tar.gz 后运行 `./pptx-squash-gui` |
 
 将文件拖到窗口或点击选择，按需更改保存位置，然后点击「开始瘦身」。若要保留原图或字体，请取消勾选相应选项。处理在后台进行。请勿单独移动可执行文件。Windows 版使用 CPU 绘制界面，通过系统 GDI 显示，支持没有 GPU 或现代 OpenGL 驱动的交互式云桌面和远程桌面。macOS 应用使用本地签名，未经过 Apple 公证。Linux 需要图形桌面和 OpenGL。文件选择器使用 XDG Desktop Portal。
@@ -61,7 +60,7 @@ cargo clippy --locked --all-targets --features gui -- -D warnings
 
 项目使用 [MIT](LICENSE)。[PPt Squash](https://github.com/leeds-beckett-digital-learning/pptsquash) 使用 Apache-2.0，本项目仅参考其公开 README 中的功能描述和许可证信息，代码与测试独立编写，未复制其代码或素材。
 
-字体子集 Squash Sans SC 使用 [SIL OFL 1.1](licenses/font/OFL.txt)，[版权和修改说明](licenses/font/NOTICE.txt) 随包分发。若需重新生成，可下载 [Noto Sans CJK SC 原字体](https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf)，使用 `uv run --with fonttools==4.65.0 python scripts/subset-font.py NotoSansCJKsc-Regular.otf`。常规编译直接使用仓库中的字体子集。
+GUI 从系统字体位置加载中文字体。Windows 使用系统字体目录中的微软雅黑或黑体，macOS 使用 PingFang 或华文宋体，Linux 优先通过 fontconfig 查找简体中文字体，并检查常见 Noto、文泉驿和文鼎字体路径。加载的字体同时作为比例字体和等宽字体的回退。若系统未安装中文字体，程序会提示安装后重启。
 
 发布包中的 FFmpeg 是独立进程，按 LGPL 2.1 或更新版本分发。可从[固定预发布页](https://github.com/cnwxi/pptx-squash-rs/releases/tag/ffmpeg-8.1.4-r1)取得对应源码、构建脚本和校验值。可使用同名兼容程序替换。FFmpeg 版权归 FFmpeg 开发者所有，详见 [FFmpeg 许可声明](licenses/ffmpeg/LICENSE.md)。
 

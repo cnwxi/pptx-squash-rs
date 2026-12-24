@@ -11,25 +11,77 @@ const MUTED: Color32 = Color32::from_rgb(83, 101, 117);
 const TEAL: Color32 = Color32::from_rgb(0, 114, 105);
 const PALE: Color32 = Color32::from_rgb(234, 247, 244);
 
-fn gui_fonts(fallback: Option<Vec<u8>>) -> egui::FontDefinitions {
+fn system_cjk_font_data() -> Option<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    let candidates = {
+        let windir = std::env::var_os("WINDIR").map(std::path::PathBuf::from);
+        let mut paths = vec![
+            std::path::PathBuf::from("C:/Windows/Fonts/msyh.ttc"),
+            std::path::PathBuf::from("C:/Windows/Fonts/simhei.ttf"),
+            std::path::PathBuf::from("C:/Windows/Fonts/Deng.ttf"),
+        ];
+        if let Some(windir) = windir {
+            paths.insert(0, windir.join("Fonts/msyh.ttc"));
+        }
+        paths
+    };
+    #[cfg(target_os = "macos")]
+    let candidates = vec![
+        std::path::PathBuf::from("/System/Library/Fonts/PingFang.ttc"),
+        std::path::PathBuf::from("/System/Library/Fonts/STHeiti Medium.ttc"),
+        std::path::PathBuf::from("/System/Library/Fonts/Supplemental/Songti.ttc"),
+    ];
+    #[cfg(target_os = "linux")]
+    let candidates = {
+        let mut paths = Vec::new();
+        if let Ok(output) = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", ":lang=zh"])
+            .output()
+            && output.status.success()
+        {
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !path.is_empty() {
+                paths.push(std::path::PathBuf::from(path));
+            }
+        }
+        paths.extend(
+            [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                "/usr/share/fonts/truetype/arphic/uming.ttc",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from),
+        );
+        paths
+    };
+
+    candidates
+        .into_iter()
+        .find_map(|path| std::fs::read(path).ok())
+}
+
+fn install_system_cjk_font(ctx: &egui::Context) {
+    let Some(data) = system_cjk_font_data() else {
+        eprintln!("未找到系统中文字体，中文字符可能无法显示。请安装中文字体后重启。");
+        return;
+    };
+
     let mut fonts = egui::FontDefinitions::default();
-    let family = fonts
-        .families
-        .get_mut(&egui::FontFamily::Proportional)
-        .unwrap();
-    let embedded =
-        egui::FontData::from_static(include_bytes!("../assets/SquashSansSC-Regular.otf"));
+    const NAME: &str = "System CJK";
     fonts
         .font_data
-        .insert("Squash Sans SC".into(), embedded.into());
-    family.insert(0, "Squash Sans SC".into());
-    if let Some(data) = fallback {
-        fonts
-            .font_data
-            .insert("System CJK".into(), egui::FontData::from_owned(data).into());
-        family.push("System CJK".into());
+        .insert(NAME.into(), egui::FontData::from_owned(data).into());
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(fallbacks) = fonts.families.get_mut(&family)
+            && !fallbacks.iter().any(|name| name == NAME)
+        {
+            fallbacks.push(NAME.into());
+        }
     }
-    fonts
+    ctx.set_fonts(fonts);
 }
 
 const TITLE: &str = concat!("PPTX Squash ", env!("CARGO_PKG_VERSION"));
@@ -43,7 +95,7 @@ fn viewport() -> egui::ViewportBuilder {
 }
 
 fn create_app(ctx: &egui::Context) -> App {
-    ctx.set_fonts(gui_fonts(None));
+    install_system_cjk_font(ctx);
     ctx.set_visuals(egui::Visuals::light());
     let mut app = App::default();
     if let Some(path) = std::env::args_os().nth(1) {
@@ -86,7 +138,6 @@ fn main() {
 #[derive(Default)]
 struct App {
     options: pptx_squash::Options,
-    fallback_checked: bool,
     input: Option<PathBuf>,
     output: Option<PathBuf>,
     worker: Option<mpsc::Receiver<Result<Report, String>>>,
@@ -242,11 +293,18 @@ fn panel() -> egui::CentralPanel {
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(26))
 }
 
+#[cfg(test)]
 fn supports_text(ctx: &egui::Context, text: &str) -> bool {
     #[cfg(not(windows))]
-    return ctx.fonts(|fonts| fonts.has_glyphs(&FontId::proportional(14.), text));
+    return ctx.fonts(|fonts| {
+        fonts.has_glyphs(&FontId::proportional(14.), text)
+            && fonts.has_glyphs(&FontId::monospace(14.), text)
+    });
     #[cfg(windows)]
-    return ctx.fonts_mut(|fonts| fonts.has_glyphs(&FontId::proportional(14.), text));
+    return ctx.fonts_mut(|fonts| {
+        fonts.has_glyphs(&FontId::proportional(14.), text)
+            && fonts.has_glyphs(&FontId::monospace(14.), text)
+    });
 }
 
 impl App {
@@ -268,27 +326,6 @@ impl App {
         let busy = self.worker.is_some();
         if !busy && let Some(path) = ctx.input(|i| i.raw.dropped_files.first()?.path.clone()) {
             self.select(path);
-        }
-        // Only load a large system font for paths outside the embedded subset.
-        if !self.fallback_checked
-            && self
-                .input
-                .iter()
-                .chain(&self.output)
-                .any(|path| !supports_text(ctx, &path.to_string_lossy()))
-        {
-            self.fallback_checked = true;
-            for path in [
-                "/System/Library/Fonts/STHeiti Medium.ttc",
-                "C:/Windows/Fonts/msyh.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-            ] {
-                if let Ok(data) = std::fs::read(path) {
-                    ctx.set_fonts(gui_fonts(Some(data)));
-                    break;
-                }
-            }
         }
     }
 
@@ -418,7 +455,7 @@ mod tests {
     #[test]
     fn chinese_labels_render_without_system_fonts() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(gui_fonts(None));
+        install_system_cjk_font(&ctx);
         let sample = "演示文稿瘦身 · 视频首帧 → 中文文件名.pptx";
         #[cfg(not(windows))]
         let _ = ctx.run(Default::default(), |ctx| {
@@ -435,7 +472,7 @@ mod tests {
     fn paint_window_without_gpu() {
         use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
         let ctx = egui::Context::default();
-        ctx.set_fonts(gui_fonts(None));
+        install_system_cjk_font(&ctx);
         ctx.set_visuals(egui::Visuals::light());
         let mut app = App::default();
         let input = egui::RawInput {
