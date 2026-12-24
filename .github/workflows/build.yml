@@ -50,7 +50,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev pkg-config
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev pkg-config fonts-noto-cjk
       - name: Download pinned standalone FFmpeg
         env:
           GH_TOKEN: ${{ github.token }}
