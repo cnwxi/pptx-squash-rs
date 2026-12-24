@@ -2,8 +2,7 @@ name: Build desktop packages
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-  pull_request:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -106,7 +105,7 @@ jobs:
 
   release:
     needs: [version, desktop]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -129,6 +128,10 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
+          if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $VERSION."
+            exit 1
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists. Keeping the published files."
             exit 0

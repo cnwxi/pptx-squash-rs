@@ -47,7 +47,7 @@ Rust 库提供 `pptx_squash::squash(input, output)` 和 `squash_with_options(inp
 
 ## 云端构建和验证
 
-- [应用工作流](.github/workflows/build.yml) 在推送 main、提交拉取请求或手动运行时构建四个版本。CI 从 `Cargo.toml` 的 `package.version` 读取版本号。main 分支的四个包全部通过测试后，自动创建 `v<版本号>` 正式 Release，附带 SHA256SUMS。已有同名 Release 时保留原文件，其他构建结果可在 Actions 的 Artifacts 下载。发布新版只需修改 Cargo.toml 版本并同步 Cargo.lock。它只下载 [ffmpeg-8.1.4-r1](https://github.com/cnwxi/pptx-squash-rs/releases/tag/ffmpeg-8.1.4-r1) 的对应文件，并按仓库内的 [SHA-256 清单](scripts/ffmpeg.sha256) 校验。打包测试清空 PATH，使用双帧视频验证首帧 JPEG 写入和原视频移除。
+- [应用工作流](.github/workflows/build.yml) 仅在手动运行或推送 `v*` 标签时构建 Windows x64、Linux x64 和 Apple Silicon macOS 三个平台包。CI 从 `Cargo.toml` 的 `package.version` 读取版本号。推送标签时，标签必须与 `Cargo.toml` 版本一致，三个包全部构建、测试并打包成功后，工作流自动创建正式 Release 并附带 SHA256SUMS。已有同名 Release 时保留原文件，其他构建结果可在 Actions 的 Artifacts 下载。发布新版需修改 Cargo.toml 版本、同步 Cargo.lock，并推送对应的 `v<版本号>` 标签。工作流只下载 [ffmpeg-8.1.4-r1](https://github.com/cnwxi/pptx-squash-rs/releases/tag/ffmpeg-8.1.4-r1) 的对应文件，并按仓库内的 [SHA-256 清单](scripts/ffmpeg.sha256) 校验。打包测试在清空 PATH 的环境下运行，使用双帧视频验证首帧 JPEG 写入和原视频移除。
 - [FFmpeg 工作流](.github/workflows/ffmpeg.yml) 仅手动触发。它校验上游源码，再用 [构建脚本](scripts/build-ffmpeg.sh) 编译独立的 LGPL 程序。升级时先使用新预发布标签构建，核对资产并更新应用工作流和哈希清单。不要覆盖已有版本。
 - Rust 发布配置使用体积优化、LTO、单代码生成单元和符号剥离。GUI 为可选功能，单独编译 CLI 时不引入 egui。FFmpeg 关闭网络、音频解码和无关编码器，仅保留常见视频格式及 JPEG 输出。精简版未覆盖所有编码格式，例如 AV1。
 
