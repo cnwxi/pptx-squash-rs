@@ -33,9 +33,18 @@ fn system_cjk_font_data() -> Option<Vec<u8>> {
     ];
     #[cfg(target_os = "linux")]
     let candidates = {
-        let mut paths = Vec::new();
+        let mut paths = [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/arphic/uming.ttc",
+        ]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
         if let Ok(output) = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}", ":lang=zh"])
+            .args(["-f", "%{file}", "Noto Sans CJK:lang=zh"])
             .output()
             && output.status.success()
         {
@@ -44,17 +53,6 @@ fn system_cjk_font_data() -> Option<Vec<u8>> {
                 paths.push(std::path::PathBuf::from(path));
             }
         }
-        paths.extend(
-            [
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-                "/usr/share/fonts/truetype/arphic/uming.ttc",
-            ]
-            .into_iter()
-            .map(std::path::PathBuf::from),
-        );
         paths
     };
 
